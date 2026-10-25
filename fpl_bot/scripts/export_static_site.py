@@ -205,7 +205,7 @@ def build_home(all_scores: dict) -> str:
 def build_data_layer() -> str:
     df = load_players_with_names()
     fig1 = go_grouped_box(df, "position_name", "total_points", categories=["GKP", "DEF", "MID", "FWD"],
-                           title="Last season's total points by position (whole pool)")
+                           title="This season's total points by position (whole pool)")
 
     teams_df = load_table("teams").sort_values("strength_attack_home", ascending=False)
     fig2 = go_grouped_bar(teams_df["short_name"].tolist(),
@@ -230,7 +230,7 @@ def build_data_layer() -> str:
         + '<div class="note">Players are tracked by the dataset\'s own numeric element_id, not name -- names collide '
           "often enough (two players sharing a name, or literal duplicate source rows) to corrupt training if used as "
           "the identity key. Genuine double-gameweeks are summed into one row per round, matching how FPL actually scores them.</div>"
-        + f"<h2>Top 30 players (last season)</h2><table><tr><th>Name</th><th>Team</th><th>Pos</th><th>Price</th><th>Points</th></tr>{table_rows}</table>"
+        + f"<h2>Top 30 players (this season)</h2><table><tr><th>Name</th><th>Team</th><th>Pos</th><th>Price</th><th>Points</th></tr>{table_rows}</table>"
     )
     return page_shell("data_layer.html", "Data Layer", "Everything every model is built on.", body)
 

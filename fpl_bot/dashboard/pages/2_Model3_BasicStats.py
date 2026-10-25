@@ -29,9 +29,7 @@ explainer(
 Every player's score is a weighted sum of 6 signals, computed separately per position (a "good defender"
 and "good striker" mean different things statistically):
 
-- **Form (blended)** -- points per game, blending this season's actual results with the last 30 gameweeks
-  of last season. Early in a season the current sample is 2-3 matches of noise, so the blend leans on
-  history and shifts to current form as games accumulate (fully current by ~6 starts).
+- **Form** -- points per game this season. Only this season's data is used anywhere in the formula.
 - **value** -- total points divided by current price (rewards cheap-but-productive players)
 - **ict** -- FPL's own Influence/Creativity/Threat blended index
 - **attack** -- expected goal involvements (xG + xA): underlying attacking quality, not just actual goals
@@ -46,7 +44,7 @@ The whole thing is then multiplied by an availability factor: 0 if injured/suspe
 
 POSITION_NAMES = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
 FEATURE_LABELS = {
-    "pts_rate": "Form (blended)",
+    "pts_rate": "Form",
     "value": "Value (pts/£m)",
     "ict": "ICT index",
     "attack": "Attack (xGI)",

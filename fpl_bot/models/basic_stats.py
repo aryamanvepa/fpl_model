@@ -5,10 +5,7 @@ per position.
 This is deliberately simple: it's the fast-to-ship baseline the other models
 get backtested against, not the final word.
 
-`pts_rate` is blended form (this season's actual results shaded toward last
-season's final 30 gameweeks while the current sample is still small), not raw
-current-season points-per-game -- early in a season the latter is 2-3 matches
-of noise. `fixtures` scores the next 5 gameweeks' difficulty, weighted highest
+Every input is this season's data only. `fixtures` scores the next 5 gameweeks' difficulty, weighted highest
 for goalkeepers and defenders since clean sheets depend far more on who you're
 facing than attacking returns do.
 """
@@ -17,7 +14,6 @@ from dataclasses import dataclass
 
 from fpl_bot import db
 from fpl_bot.features.fixtures import DEFAULT_HORIZON, player_fixture_features
-from fpl_bot.features.history import blended_form
 
 # Position ids from the `positions` table: 1=GK, 2=DEF, 3=MID, 4=FWD
 POSITION_WEIGHTS = {
@@ -82,7 +78,6 @@ def compute_scores(
     finally:
         conn.close()
 
-    form = blended_form()
     fixture_feats = player_fixture_features(fixture_horizon)
 
     by_position: dict[int, list[tuple]] = {}
@@ -93,9 +88,7 @@ def compute_scores(
     for element_type, players in by_position.items():
         weights = all_weights.get(element_type, all_weights[3])
 
-        # blended (current + last-30-GW) form, not raw current-season ppg --
-        # falls back to the raw column only if a player is somehow missing
-        pts_rate = {r[0]: form.get(r[0], {}).get("points_per_game", r[8] or 0.0) for r in players}
+        pts_rate = {r[0]: (r[8] or 0.0) for r in players}
         value = {r[0]: (r[7] / (r[4] / 10)) if r[4] else 0.0 for r in players}
         ict = {r[0]: (r[10] or 0.0) for r in players}
         attack = {r[0]: (r[11] or 0.0) for r in players}

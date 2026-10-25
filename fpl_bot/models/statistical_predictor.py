@@ -18,6 +18,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error
 
 from fpl_bot import db
+from fpl_bot.features.fixtures import current_season_team_rates
 
 MODEL_PATH = Path(__file__).parent.parent / "data" / "model2_predictor.pkl"
 FEATURE_COLUMNS = [
@@ -295,25 +296,6 @@ def load_model_and_test_matrix():
 
 
 ELEMENT_TYPE_TO_POSITION = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
-LAST_COMPLETED_SEASON = "2025-26"
-
-
-def _full_season_team_rates(season: str) -> tuple[dict[str, tuple[float, float]], float, float]:
-    conn = db.get_connection()
-    try:
-        df = pd.read_sql_query("SELECT * FROM historical_gw WHERE season = ?", conn, params=[season])
-    finally:
-        conn.close()
-
-    games = df.drop_duplicates(subset=["team", "round"]).copy()
-    games["goals_for"] = np.where(games["was_home"] == 1, games["team_h_score"], games["team_a_score"])
-    games["goals_against"] = np.where(games["was_home"] == 1, games["team_a_score"], games["team_h_score"])
-    by_team = games.groupby("team")[["goals_for", "goals_against"]].mean()
-
-    rates = {team: (row["goals_for"], row["goals_against"]) for team, row in by_team.iterrows()}
-    league_avg_for = by_team["goals_for"].mean()
-    league_avg_against = by_team["goals_against"].mean()
-    return rates, league_avg_for, league_avg_against
 
 
 def _availability_multiplier(status: str, chance_of_playing_next_round) -> float:
@@ -327,15 +309,16 @@ def _availability_multiplier(status: str, chance_of_playing_next_round) -> float
 
 def build_live_feature_rows(pos_avg_points: dict, pos_avg_minutes: dict) -> tuple[list[dict], list[tuple]]:
     """Pre-gameweek feature rows for every current player ahead of the next
-    (as-yet-unplayed) gameweek, using last season's rates as the cold-start
-    prior when there's no in-season history yet. Shared by Model 2 (feeds a
+    (as-yet-unplayed) gameweek, built from this season's data only -- team
+    attack/defence rates come from this season's finished fixtures, not last
+    season's. Shared by Model 2 (feeds a
     trained ML model) and Model 1 (feeds an evolved genome's weights) --
     same inputs, different scoring function on top.
 
     Returns (rows, meta) where meta is a parallel list of
     (player_id, web_name, team_id, element_type, now_cost, status, chance_of_playing_next_round).
     """
-    team_rates, league_avg_for, league_avg_against = _full_season_team_rates(LAST_COMPLETED_SEASON)
+    team_rates, league_avg_for, league_avg_against = current_season_team_rates()
 
     conn = db.get_connection()
     try:
@@ -349,7 +332,6 @@ def build_live_feature_rows(pos_avg_points: dict, pos_avg_minutes: dict) -> tupl
         fixtures = conn.execute(
             "SELECT team_h, team_a FROM fixtures WHERE event = ?", (gw_id,)
         ).fetchall()
-        teams = {row[0]: row[1] for row in conn.execute("SELECT id, name FROM teams")}
 
         # the same forward-looking window the model was trained on
         future_fixtures = conn.execute(
@@ -388,23 +370,18 @@ def build_live_feature_rows(pos_avg_points: dict, pos_avg_minutes: dict) -> tupl
 
         position = ELEMENT_TYPE_TO_POSITION[element_type]
         opp_team_id, was_home = fixture_map[team_id]
-        team_name = teams.get(team_id)
-        opp_name = teams.get(opp_team_id)
-
-        team_for, team_against = team_rates.get(team_name, (league_avg_for, league_avg_against))
-        opp_for, opp_against = team_rates.get(opp_name, (league_avg_for, league_avg_against))
+        team_for, team_against = team_rates.get(team_id, (league_avg_for, league_avg_against))
+        opp_for, opp_against = team_rates.get(opp_team_id, (league_avg_for, league_avg_against))
 
         rolling_points_3 = points_per_game if points_per_game else pos_avg_points.get(position, 2.0)
-        # minutes/starts self-adjusts whether "minutes" is last season's carried-over total
-        # (pre-season, starts also carried over) or this season's actual so-far totals --
-        # dividing by a hardcoded season length instead would silently misread a nailed-on
-        # starter as barely playing once games have actually been played this season
+        # minutes per start this season -- dividing by a hardcoded season length instead
+        # would misread a nailed-on starter as barely playing early in the season
         rolling_minutes_3 = (minutes / starts) if starts else pos_avg_minutes.get(position, 45.0)
 
         upcoming = future_opponents.get(team_id, [])
         if upcoming:
             upcoming_rates = [
-                team_rates.get(teams.get(opp), (league_avg_for, league_avg_against)) for opp in upcoming
+                team_rates.get(opp, (league_avg_for, league_avg_against)) for opp in upcoming
             ]
             future_opp_for = sum(r[0] for r in upcoming_rates) / len(upcoming_rates)
             future_opp_against = sum(r[1] for r in upcoming_rates) / len(upcoming_rates)

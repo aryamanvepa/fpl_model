@@ -146,3 +146,38 @@ def fixture_heatmap_grid(horizon: int = DEFAULT_HORIZON) -> tuple[list[str], lis
         label_matrix.append(label_row)
 
     return [teams[t] for t in ordered_team_ids], gws, ease_matrix, label_matrix
+
+
+def current_season_team_rates() -> tuple[dict[int, tuple[float, float]], float, float]:
+    """Per team_id, (goals scored per game, goals conceded per game) over this
+    season's finished fixtures only -- no carry-over from previous seasons.
+
+    Returns (rates, league_avg_for, league_avg_against). A team with no
+    finished fixture yet is absent from `rates`; callers fall back to the
+    league average for it.
+    """
+    conn = db.get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT team_h, team_a, team_h_score, team_a_score FROM fixtures
+            WHERE finished = 1 AND team_h_score IS NOT NULL AND team_a_score IS NOT NULL
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    totals: dict[int, list[int]] = {}  # team_id -> [goals_for, goals_against, games]
+    for team_h, team_a, h_score, a_score in rows:
+        for team, gf, ga in ((team_h, h_score, a_score), (team_a, a_score, h_score)):
+            t = totals.setdefault(team, [0, 0, 0])
+            t[0] += gf
+            t[1] += ga
+            t[2] += 1
+
+    rates = {team: (gf / games, ga / games) for team, (gf, ga, games) in totals.items()}
+    if not rates:
+        return {}, 1.4, 1.4  # pre-season: a typical Premier League goals-per-game rate
+    league_avg_for = sum(r[0] for r in rates.values()) / len(rates)
+    league_avg_against = sum(r[1] for r in rates.values()) / len(rates)
+    return rates, league_avg_for, league_avg_against

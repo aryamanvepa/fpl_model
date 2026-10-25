@@ -163,7 +163,40 @@ def get_all_model_scores_cached(qualitative_backend: str = "ollama") -> dict:
     return compute_all_model_scores(qualitative_backend=qualitative_backend)
 
 
+def render_refresh_controls() -> None:
+    """Sidebar buttons on every page: pull fresh FPL data and rescore every
+    model, optionally also rebuilding + pushing the public website snapshot."""
+    from fpl_bot.scripts.refresh import publish_snapshot, refresh_data
+
+    with st.sidebar:
+        st.markdown("**Data**")
+        fresh = data_freshness()
+        if fresh["next_gw"]:
+            st.caption(f"Next: GW{fresh['next_gw'][0]}, deadline {fresh['next_gw'][2]}")
+
+        refresh = st.button("🔄 Refresh data & rerun models", use_container_width=True)
+        publish = st.button("🌐 Refresh + publish website", use_container_width=True,
+                            help="Also rebuilds the static snapshot and pushes it to GitHub Pages (~1-2 min).")
+        if refresh or publish:
+            try:
+                with st.spinner("Pulling the latest FPL data..."):
+                    msg = refresh_data()
+                st.cache_data.clear()  # every model rescores from the new tables
+                if publish:
+                    with st.spinner("Rebuilding and pushing the website snapshot..."):
+                        msg += " " + publish_snapshot()
+                st.session_state["refresh_message"] = msg
+            except Exception as exc:
+                st.session_state["refresh_message"] = f"Refresh failed: {exc}"
+            st.rerun()
+
+        if "refresh_message" in st.session_state:
+            msg = st.session_state["refresh_message"]
+            (st.error if msg.startswith("Refresh failed") else st.success)(msg)
+
+
 def page_header(title: str, subtitle: str = "") -> None:
+    render_refresh_controls()
     st.title(title)
     if subtitle:
         st.caption(subtitle)

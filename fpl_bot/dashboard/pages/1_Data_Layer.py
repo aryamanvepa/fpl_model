@@ -33,7 +33,7 @@ with tab_players:
     with c2:
         st.plotly_chart(
             go_grouped_box(df, "position_name", "total_points", categories=["GKP", "DEF", "MID", "FWD"],
-                           title="Last season's total points by position (whole pool)"),
+                           title="This season's total points by position (whole pool)"),
             use_container_width=True,
         )
 

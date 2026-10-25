@@ -237,6 +237,12 @@ Adding the fixture features to Model 1 appeared to make it dramatically worse (i
 
 **Guard against recurrence**: `load_best_genome()` now compares the saved genome's feature set against the code's current `FEATURES` and raises a clear "retrain required" error naming the missing weights, instead of a bare `KeyError` deep in scoring. The Model 1 dashboard page catches it and shows a warning rather than a traceback.
 
+**Phase 15: current-season data only, plus one-click refresh.**
+
+- **No last-season data in live analysis.** By GW8 every player has a real current-season sample, so the last-30-GW blend from Phase 13 was removed (`features/history.py` deleted). Model 3's `pts_rate` is now plain current-season points per game. Models 1 and 2 previously took team attack/defence rates from last season's full results; they now come from this season's finished fixtures (`current_season_team_rates()` in `features/fixtures.py`, fed by new `team_h_score`/`team_a_score` columns on `fixtures`, added to older databases automatically by `init_db`).
+- **What still uses past seasons**: training only. Model 2's regressor and Model 1's evolved genome *learn* how stats translate into points from 2023-24 to 2025-26 -- they can't learn from nothing -- but every input they score live players on is from this season.
+- **Refresh buttons** in the sidebar of every dashboard page: "Refresh data & rerun models" re-pulls the FPL API and clears the cache so every model rescores; "Refresh + publish website" also rebuilds the static snapshot and pushes it (committing only `snapshot/`). Same actions from the command line: `python -m fpl_bot.scripts.refresh [--publish]`.
+
 ## What's left
 
 Only **Phase 7** from the original roadmap: wiring in your 5 real FPL account credentials (replacing the local `team_state` table with the real entry API as source of truth), and setting up Twilio/WhatsApp Business for the second notification channel. Everything else in the original plan, plus the dashboard, scheduling, and the screenshot-based team updates, is built and tested to the extent this environment allows.

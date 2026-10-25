@@ -108,8 +108,9 @@ def ingest_gameweeks(conn, events: list[dict]) -> None:
 def ingest_fixtures(conn, fixtures: list[dict]) -> None:
     conn.executemany(
         """
-        INSERT INTO fixtures (id, event, kickoff_time, team_h, team_a, team_h_difficulty, team_a_difficulty, finished)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO fixtures (id, event, kickoff_time, team_h, team_a, team_h_difficulty, team_a_difficulty, finished,
+                              team_h_score, team_a_score)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
@@ -117,6 +118,7 @@ def ingest_fixtures(conn, fixtures: list[dict]) -> None:
                 f["team_h"], f["team_a"],
                 f["team_h_difficulty"], f["team_a_difficulty"],
                 int(f["finished"]),
+                f.get("team_h_score"), f.get("team_a_score"),
             )
             for f in fixtures
         ],

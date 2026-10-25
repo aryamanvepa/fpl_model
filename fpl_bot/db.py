@@ -65,7 +65,9 @@ CREATE TABLE IF NOT EXISTS fixtures (
     team_a INTEGER REFERENCES teams(id),
     team_h_difficulty INTEGER,
     team_a_difficulty INTEGER,
-    finished INTEGER
+    finished INTEGER,
+    team_h_score INTEGER,
+    team_a_score INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS gameweeks (
@@ -145,10 +147,26 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+# Columns added after the first release. CREATE TABLE IF NOT EXISTS never
+# alters an existing table, so an older database needs them added explicitly.
+_LATER_COLUMNS = {
+    "fixtures": [("team_h_score", "INTEGER"), ("team_a_score", "INTEGER")],
+}
+
+
+def _add_missing_columns(conn) -> None:
+    for table, columns in _LATER_COLUMNS.items():
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, col_type in columns:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {col_type}")
+
+
 def init_db() -> None:
     conn = get_connection()
     try:
         conn.executescript(SCHEMA)
+        _add_missing_columns(conn)
         conn.commit()
     finally:
         conn.close()
