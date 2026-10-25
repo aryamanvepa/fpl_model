@@ -40,6 +40,7 @@ from fpl_bot.dashboard.utils import (
 from fpl_bot.ensemble.combine import MODEL_WEIGHTS, compute_ensemble_scores, model_agreement, percentile_ranks
 from fpl_bot.ensemble.models_registry import compute_all_model_scores
 from fpl_bot.ensemble.team_state import get_team_state, list_pending_approvals
+from fpl_bot.ensemble.transfer_suggestions import advise_user_squad, load_user_squad
 from fpl_bot.models.basic_stats import POSITION_WEIGHTS, compute_scores
 from fpl_bot.models.evolutionary.genome import FEATURES, POSITIONS
 from fpl_bot.models.evolutionary.live_apply import predict_current_squad_scores
@@ -140,25 +141,52 @@ def page_shell(active_file: str, title: str, subtitle: str, body: str, banner: s
 </html>"""
 
 
-def squad_section_html(scores) -> str:
+def _squad_table(players, captain, vice_captain) -> str:
+    out = "<table><tr><th>Name</th><th>Pos</th><th>Price</th><th>Score</th></tr>"
+    for p in players:
+        tag = " (C)" if captain and p.player_id == captain.player_id else (
+            " (VC)" if vice_captain and p.player_id == vice_captain.player_id else "")
+        out += f"<tr><td>{p.web_name}{tag}</td><td>{POSITION_NAMES[p.element_type]}</td><td>£{p.now_cost/10:.1f}m</td><td>{p.score:.3f}</td></tr>"
+    return out + "</table>"
+
+
+def user_team_html(scores) -> str:
+    """This model's advice for the user's own saved squad."""
+    saved = load_user_squad()
+    if saved is None:
+        return '<h3>Your team</h3><div class="note">No squad saved yet.</div>'
+    advice = advise_user_squad(scores, saved["squad_ids"])
+    cap = advice["captain"].web_name if advice["captain"] else "-"
+    vc = advice["vice_captain"].web_name if advice["vice_captain"] else "-"
+    if advice["swaps"]:
+        swaps = "<table><tr><th>Out</th><th>In</th><th>Price change</th><th>Rank gain</th></tr>" + "".join(
+            f"<tr><td>{s['out_name']}</td><td>{s['in_name']}</td><td>£{(s['in_cost']-s['out_cost'])/10:+.1f}m</td><td>{s['gain']:+.3f}</td></tr>"
+            for s in advice["swaps"]) + "</table>"
+    else:
+        swaps = '<div class="note">No improving swap found.</div>'
+    return (
+        f'<h3>Your team</h3><div class="note">Squad saved for GW{saved["gw"]} ({saved["updated_at"][:10]}).</div>'
+        f'<div class="metrics">{metric("Captain", cap)}{metric("Vice-captain", vc)}</div>'
+        f"<strong>Best transfers for your squad</strong>{swaps}"
+        f'<div class="cols"><div><strong>Start these 11</strong>{_squad_table(advice["starting_xi"], advice["captain"], advice["vice_captain"])}</div>'
+        f'<div><strong>Bench</strong>{_squad_table(advice["bench"], advice["captain"], advice["vice_captain"])}</div></div>'
+    )
+
+
+def squad_section_html(scores, include_user_team: bool = True) -> str:
     if not scores:
         return '<div class="note">No scores available.</div>'
     result: SquadResult = build_squad_result(scores)
     cap = result.captain.web_name if result.captain else "-"
     vc = result.vice_captain.web_name if result.vice_captain else "-"
 
-    def rows(players):
-        out = "<table><tr><th>Name</th><th>Pos</th><th>Price</th><th>Score</th></tr>"
-        for p in players:
-            tag = " (C)" if result.captain and p.player_id == result.captain.player_id else (
-                " (VC)" if result.vice_captain and p.player_id == result.vice_captain.player_id else "")
-            out += f"<tr><td>{p.web_name}{tag}</td><td>{POSITION_NAMES[p.element_type]}</td><td>£{p.now_cost/10:.1f}m</td><td>{p.score:.3f}</td></tr>"
-        return out + "</table>"
-
     return (
+        (user_team_html(scores) if include_user_team else "")
+        + "<h3>From scratch (wildcard / free hit)</h3>"
+        f'<div class="note">The best 15 this model would pick with a fresh £100m -- not your team.</div>'
         f'<div class="metrics">{metric("Squad cost", f"£{result.total_cost/10:.1f}m")}{metric("Captain", cap)}{metric("Vice-captain", vc)}</div>'
-        f'<div class="cols"><div><strong>Starting XI</strong>{rows(result.starting_xi)}</div>'
-        f'<div><strong>Bench</strong>{rows(result.bench)}</div></div>'
+        f'<div class="cols"><div><strong>Starting XI</strong>{_squad_table(result.starting_xi, result.captain, result.vice_captain)}</div>'
+        f'<div><strong>Bench</strong>{_squad_table(result.bench, result.captain, result.vice_captain)}</div></div>'
     )
 
 
@@ -257,7 +285,7 @@ def build_model3() -> tuple[str, list]:
         + chart_html(fig_w)
         + "<h2>Top 20 (default weights)</h2>" + chart_html(fig_top)
         + "<h2>Score distribution</h2>" + chart_html(fig_dist)
-        + "<h2>Final squad</h2>" + squad_section_html(scores)
+        + "<h2>Recommendations</h2>" + squad_section_html(scores)
     )
     return page_shell("model3.html", "Model 3 – Basic Stats", "A transparent, hand-tuned formula -- the baseline the other models are measured against.", body), scores
 
@@ -303,7 +331,7 @@ def build_model2() -> tuple[str, list]:
         + "<h2>Predicted vs. actual (held-out 2025-26 season)</h2>" + chart_html(fig_scatter)
         + "<h2>Error over the season</h2>" + chart_html(fig_round)
         + "<h2>Feature importance</h2>" + chart_html(fig_imp)
-        + "<h2>Final squad (live prediction for the next gameweek)</h2>" + squad_section_html(scores)
+        + "<h2>Recommendations (live prediction for the next gameweek)</h2>" + squad_section_html(scores)
     )
     return page_shell("model2.html", "Model 2 – Statistical Predictor", "Gradient-boosted trees, trained on 3 seasons of real gameweek outcomes.", body), scores
 
@@ -358,7 +386,7 @@ def build_model1() -> tuple[str, list]:
         + "<h2>Backtest on held-out 2025-26 (out-of-training)</h2>" + chart_html(fig_cmp)
         + f'<div class="metrics">{metric("Evolution\'s margin", f"{diff:+.0f} pts")}</div>'
         + "<h2>Week-by-week points</h2>" + chart_html(fig_wk)
-        + "<h2>Final squad</h2>" + squad_section_html(scores)
+        + "<h2>Recommendations</h2>" + squad_section_html(scores)
     )
     return page_shell("model1.html", "Model 1 – Evolutionary Strategy", "A population of strategies plays historical seasons; the best survive and breed.", body), scores
 
@@ -407,7 +435,7 @@ def build_model4(base_scores: list) -> tuple[str, list]:
         + f"<h2>Shortlisted players</h2><table><tr><th>Name</th><th>Pos</th><th>Model 3 score</th></tr>{shortlist_rows}</table>"
         + "<h2>Recent BBC Sport headlines</h2>" + headlines_html
         + "<h2>Review</h2>" + review_html
-        + "<h2>Final squad</h2>" + squad_section_html(scores)
+        + "<h2>Recommendations</h2>" + squad_section_html(scores)
     )
     return page_shell("model4.html", "Model 4 – Qualitative Agent", "Reads news + injury status for a shortlist of players; an LLM reasons about adjustments.", body), scores
 
@@ -447,7 +475,7 @@ def build_ensemble(all_scores: dict) -> list:
         + chart_html(fig_w)
         + "<h2>Top 20 -- how each model voted</h2>" + rows
         + "<h2>Where the models agree</h2>" + consensus_html
-        + "<h2>Final squad</h2>" + squad_section_html(ensemble_scores)
+        + "<h2>Recommendations</h2>" + squad_section_html(ensemble_scores)
     )
     page = page_shell("ensemble.html", "Ensemble (Team E)", "How the four models' rankings get combined into one decision.", body)
     return page, ensemble_scores
@@ -514,7 +542,7 @@ def build_teams(all_scores_with_ensemble: dict) -> str:
     body = ""
     for key in ["model1", "model2", "model3", "model4", "ensemble"]:
         body += f"<h2>{MODEL_LABELS.get(key, key)}</h2>"
-        body += squad_section_html(all_scores_with_ensemble.get(key, []))
+        body += squad_section_html(all_scores_with_ensemble.get(key, []), include_user_team=False)
     return page_shell("teams.html", "Teams & Squads", "The actual recommended squad for all 5 teams, as of this snapshot.", body)
 
 

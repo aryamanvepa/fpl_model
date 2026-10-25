@@ -145,7 +145,7 @@ if parsed:
             INSERT INTO team_state (team_key, gw, squad_json, starting_json, captain_id, vice_captain_id, updated_at)
             VALUES ('user_team', (SELECT COALESCE((SELECT id FROM gameweeks WHERE is_next=1), 1)), ?, ?, ?, ?, ?)
             ON CONFLICT(team_key) DO UPDATE SET
-                squad_json=excluded.squad_json, starting_json=excluded.starting_json,
+                gw=excluded.gw, squad_json=excluded.squad_json, starting_json=excluded.starting_json,
                 captain_id=excluded.captain_id, vice_captain_id=excluded.vice_captain_id, updated_at=excluded.updated_at
             """,
             (json.dumps(squad_ids), json.dumps(starting_ids), captain_id, vc_id, datetime.now(timezone.utc).isoformat()),
@@ -156,6 +156,58 @@ if parsed:
         st.success("Saved. Suggestions below now reflect your real squad.")
     elif not ready and still_unresolved:
         st.caption(f"Fix the unmatched name(s) above before saving: {', '.join(still_unresolved)}")
+
+st.divider()
+st.subheader("Edit your squad by hand")
+st.caption("Made a transfer? Swap the player here instead of uploading a new screenshot -- no API call.")
+
+players_meta = load_players_meta()
+conn = db.get_connection()
+team_names = {r[0]: r[1] for r in conn.execute("SELECT id, short_name FROM teams")}
+saved_row = conn.execute("SELECT squad_json FROM team_state WHERE team_key='user_team'").fetchone()
+conn.close()
+
+POSITION_NAMES = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
+
+
+def _label(pid: int) -> str:
+    m = players_meta[pid]
+    return f"{m['web_name']} ({team_names.get(m['team_id'], '?')}, {POSITION_NAMES[m['element_type']]}, £{m['now_cost'] / 10:.1f}m)"
+
+
+all_ids = sorted(players_meta, key=lambda pid: (players_meta[pid]["element_type"], players_meta[pid]["web_name"]))
+current_ids = [pid for pid in json.loads(saved_row[0]) if pid in players_meta] if saved_row else []
+picked = st.multiselect("Your 15 players", all_ids, default=current_ids, format_func=_label, max_selections=15)
+
+counts = {pos: sum(1 for pid in picked if players_meta[pid]["element_type"] == pos) for pos in (1, 2, 3, 4)}
+club_counts: dict[int, int] = {}
+for pid in picked:
+    club_counts[players_meta[pid]["team_id"]] = club_counts.get(players_meta[pid]["team_id"], 0) + 1
+problems = []
+if counts != {1: 2, 2: 5, 3: 5, 4: 3}:
+    problems.append("need exactly 2 GK, 5 DEF, 5 MID, 3 FWD (have "
+                    + ", ".join(f"{n} {POSITION_NAMES[p]}" for p, n in counts.items()) + ")")
+over = [team_names.get(t, "?") for t, n in club_counts.items() if n > 3]
+if over:
+    problems.append(f"max 3 players per club ({', '.join(over)})")
+for msg in problems:
+    st.caption(f"⚠️ {msg}")
+
+if st.button("Save edited squad", disabled=bool(problems) or sorted(picked) == sorted(current_ids)):
+    conn = db.get_connection()
+    conn.execute(
+        """
+        INSERT INTO team_state (team_key, gw, squad_json, starting_json, captain_id, vice_captain_id, updated_at)
+        VALUES ('user_team', (SELECT COALESCE((SELECT id FROM gameweeks WHERE is_next=1), 1)), ?, '[]', NULL, NULL, ?)
+        ON CONFLICT(team_key) DO UPDATE SET
+            gw=excluded.gw, squad_json=excluded.squad_json, starting_json=excluded.starting_json,
+            captain_id=excluded.captain_id, vice_captain_id=excluded.vice_captain_id, updated_at=excluded.updated_at
+        """,
+        (json.dumps(picked), datetime.now(timezone.utc).isoformat()),
+    )
+    conn.commit()
+    conn.close()
+    st.rerun()
 
 st.divider()
 st.subheader("Transfer suggestions for your saved squad")

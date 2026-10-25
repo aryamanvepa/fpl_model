@@ -105,3 +105,52 @@ def best_single_swaps(
 
     swaps.sort(key=lambda s: -s["gain"])
     return swaps[:top_n]
+
+
+def load_user_squad() -> dict | None:
+    """The squad saved from the Update My Team page, or None if none saved.
+
+    Returns {"squad_ids": [...], "gw": int, "updated_at": iso-str}."""
+    import json
+
+    conn = db.get_connection()
+    try:
+        row = conn.execute(
+            "SELECT squad_json, gw, updated_at FROM team_state WHERE team_key = 'user_team'"
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return {"squad_ids": json.loads(row[0]), "gw": row[1], "updated_at": row[2]}
+
+
+def advise_user_squad(scores: list[PlayerScore], squad_ids: list[int], top_n: int = 3) -> dict:
+    """One model's advice for the user's own 15: its best starting XI and
+    captain chosen from those 15, plus its best single swaps.
+
+    Returns {"starting_xi", "bench", "captain", "vice_captain", "swaps"}."""
+    from fpl_bot.optimizer.squad_optimizer import pick_starting_xi
+
+    squad_set = set(squad_ids)
+    squad = [p for p in scores if p.player_id in squad_set]
+    # Models 1/2 skip players with no fixture next gameweek; they still sit in
+    # the user's squad, so carry them at score 0 rather than dropping them
+    # (a missing goalkeeper would make the XI unpickable).
+    scored = {p.player_id for p in squad}
+    meta = load_players_meta()
+    squad += [
+        PlayerScore(pid, meta[pid]["web_name"], meta[pid]["team_id"], meta[pid]["element_type"], meta[pid]["now_cost"], 0.0)
+        for pid in squad_ids if pid not in scored and pid in meta
+    ]
+    starting_xi = pick_starting_xi(squad)
+    starting_ids = {p.player_id for p in starting_xi}
+    bench = sorted((p for p in squad if p.player_id not in starting_ids), key=lambda p: p.score, reverse=True)
+    by_score = sorted(starting_xi, key=lambda p: p.score, reverse=True)
+    return {
+        "starting_xi": sorted(starting_xi, key=lambda p: (p.element_type, -p.score)),
+        "bench": bench,
+        "captain": by_score[0] if by_score else None,
+        "vice_captain": by_score[1] if len(by_score) > 1 else None,
+        "swaps": best_single_swaps(squad_ids, scores, meta, top_n=top_n),
+    }

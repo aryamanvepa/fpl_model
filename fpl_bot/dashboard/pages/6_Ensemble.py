@@ -108,5 +108,5 @@ else:
     st.caption("No player currently sits in 3+ models' individual top 40.")
 
 st.divider()
-st.subheader("Final squad (using the weights above)")
+st.header("Recommendations (using the weights above)")
 render_squad_section(ensemble_scores, key_prefix="ens")

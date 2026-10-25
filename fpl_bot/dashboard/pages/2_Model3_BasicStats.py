@@ -133,5 +133,5 @@ st.subheader("Score distribution by position")
 st.plotly_chart(go_grouped_violin(scores_df, "Position", "Score", categories=["GK", "DEF", "MID", "FWD"]), use_container_width=True)
 
 st.divider()
-st.subheader("Final squad (using the weights above)")
+st.header("Recommendations (using the weights above)")
 render_squad_section(scores, key_prefix="m3")

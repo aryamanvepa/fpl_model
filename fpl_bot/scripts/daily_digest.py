@@ -17,6 +17,7 @@ warnings.filterwarnings("ignore")
 from fpl_bot import db
 from fpl_bot.ensemble.combine import compute_ensemble_scores, model_agreement
 from fpl_bot.ensemble.models_registry import MODEL_LABELS, compute_all_model_scores
+from fpl_bot.ensemble.transfer_suggestions import advise_user_squad, load_user_squad
 from fpl_bot.ensemble.team_state import diff_squads, get_team_state, list_pending_approvals, queue_approval, save_team_state
 from fpl_bot.ingest import ingest_bootstrap
 from fpl_bot.optimizer.squad_optimizer import build_squad_result
@@ -79,10 +80,33 @@ def process_team(team_key: str, scores, gw: int) -> dict:
     return {"status": "auto_applied", "result": result, "captain_changed": captain_changed, "bench_changed": bench_changed}
 
 
-def render_digest(gw: int, team_reports: dict, errors: dict, model4_notes, model4_overall, agreement_top: list[tuple]) -> str:
+def _render_user_team(scores: dict) -> list[str]:
+    """Each model's advice for the user's own saved squad -- the part of the
+    digest that's actually actionable on their real FPL team."""
+    saved = load_user_squad()
+    lines = ["", "-- YOUR TEAM --"]
+    if saved is None:
+        lines.append("  No squad saved -- upload one on the dashboard's Update My Team page.")
+        return lines
+    lines.append(f"  (squad saved for GW{saved['gw']}, {saved['updated_at'][:10]})")
+    for key in ["model1", "model2", "model3", "model4", "ensemble"]:
+        if key not in scores:
+            continue
+        advice = advise_user_squad(scores[key], saved["squad_ids"])
+        cap = advice["captain"].web_name if advice["captain"] else "?"
+        swaps = "; ".join(f"{s['out_name']} -> {s['in_name']}" for s in advice["swaps"]) or "no improving swap"
+        lines.append(f"  {TEAM_LABELS[key]}: captain {cap}. Transfers: {swaps}")
+    return lines
+
+
+def render_digest(gw: int, team_reports: dict, errors: dict, model4_notes, model4_overall, agreement_top: list[tuple],
+                  scores: dict | None = None) -> str:
     lines = []
     lines.append(f"FPL DAILY DIGEST -- {date.today().isoformat()} -- Gameweek {gw}")
     lines.append("=" * 70)
+
+    if scores:
+        lines.extend(_render_user_team(scores))
 
     if errors:
         lines.append("")
@@ -149,6 +173,7 @@ def run(refresh: bool = True, qualitative_backend: str = "ollama") -> str:
     scores = model_result["scores"]
 
     team_reports = {}
+    advice_scores = dict(scores)  # the 4 models + ensemble, for advice on the user's own squad
     for key in ["model1", "model2", "model3", "model4"]:
         if key in scores:
             team_reports[key] = process_team(key, scores[key], gw)
@@ -156,6 +181,7 @@ def run(refresh: bool = True, qualitative_backend: str = "ollama") -> str:
     if scores:
         ensemble_scores = compute_ensemble_scores(scores)
         team_reports["ensemble"] = process_team("ensemble", ensemble_scores, gw)
+        advice_scores["ensemble"] = ensemble_scores
 
     agreement = model_agreement(scores) if scores else {}
     agreement_top = sorted(
@@ -164,7 +190,7 @@ def run(refresh: bool = True, qualitative_backend: str = "ollama") -> str:
     )[:15]
 
     digest = render_digest(gw, team_reports, model_result["errors"], model_result["model4_notes"],
-                            model_result["model4_overall"], agreement_top)
+                            model_result["model4_overall"], agreement_top, advice_scores)
     print(digest)
     return digest
 

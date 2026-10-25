@@ -82,7 +82,7 @@ if review:
         st.caption("No adjustments this run -- nothing in the headlines matched a shortlisted player.")
 
     st.divider()
-    st.subheader("Final squad (Model 3 base scores + this review's adjustments)")
+    st.header("Recommendations (Model 3 base scores + this review's adjustments)")
     render_squad_section(review["scores"], key_prefix="m4")
 else:
     st.caption("Run a review above to see this model's final squad.")

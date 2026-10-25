@@ -105,5 +105,5 @@ if len(bt_f):
     st.plotly_chart(go_grouped_box(bt_f, "position", "abs_error", categories=["GK", "DEF", "MID", "FWD"]), use_container_width=True)
 
 st.divider()
-st.subheader("Final squad (live prediction for the next gameweek)")
+st.header("Recommendations (live prediction for the next gameweek)")
 render_squad_section(predict_next_gameweek(), key_prefix="m2")

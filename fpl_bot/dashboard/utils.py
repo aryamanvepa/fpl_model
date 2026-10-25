@@ -212,16 +212,74 @@ def explainer(markdown_text: str, label: str = "How to read this") -> None:
 POSITION_NAMES = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 
 
+def _squad_rows(players, captain, vice_captain):
+    return [
+        {
+            "Name": p.web_name + (
+                " (C)" if captain and p.player_id == captain.player_id else
+                " (VC)" if vice_captain and p.player_id == vice_captain.player_id else ""
+            ),
+            "Pos": POSITION_NAMES[p.element_type],
+            "Price": f"£{p.now_cost / 10:.1f}m",
+            "Score": p.score,
+        }
+        for p in players
+    ]
+
+
+def render_user_team_advice(scores) -> None:
+    """This model's advice for the user's own uploaded squad: which of their
+    15 to start, who to captain, and the best single transfers."""
+    from fpl_bot.ensemble.transfer_suggestions import advise_user_squad, load_user_squad
+
+    st.subheader("Your team")
+    saved = load_user_squad()
+    if saved is None:
+        st.info("No squad saved yet -- upload a screenshot on the **Update My Team** page to get advice for your own team.")
+        return
+
+    advice = advise_user_squad(scores, saved["squad_ids"])
+    st.caption(f"Squad saved for GW{saved['gw']} ({saved['updated_at'][:10]}). Made transfers since? "
+               "Re-upload or edit it on the **Update My Team** page.")
+
+    c1, c2 = st.columns(2)
+    c1.metric("Captain", advice["captain"].web_name if advice["captain"] else "-")
+    c2.metric("Vice-captain", advice["vice_captain"].web_name if advice["vice_captain"] else "-")
+
+    st.markdown("**Best transfers for your squad** (one at a time, same position, within your budget)")
+    if advice["swaps"]:
+        st.dataframe(
+            [{"Out": s["out_name"], "In": s["in_name"], "Price change": f"£{(s['in_cost'] - s['out_cost']) / 10:+.1f}m",
+              "Rank gain": f"{s['gain']:+.3f}"} for s in advice["swaps"]],
+            use_container_width=True, hide_index=True,
+        )
+    else:
+        st.caption("No improving swap found -- this model is happy with your squad.")
+
+    cxi, cbench = st.columns([2, 1])
+    with cxi:
+        st.markdown("**Start these 11**")
+        st.dataframe(pd.DataFrame(_squad_rows(advice["starting_xi"], advice["captain"], advice["vice_captain"])),
+                     use_container_width=True, hide_index=True)
+    with cbench:
+        st.markdown("**Bench**")
+        st.dataframe(pd.DataFrame(_squad_rows(advice["bench"], advice["captain"], advice["vice_captain"])),
+                     use_container_width=True, hide_index=True)
+
+
 def render_squad_section(scores, key_prefix: str = "") -> None:
-    """The model's actual final squad -- starting XI, bench, captain/VC,
-    cost -- rendered inline on that model's own page, not just the shared
-    Teams & Squads page."""
+    """On every model page: that model's advice for the user's own squad,
+    then the squad it would build from scratch (what a wildcard would buy)."""
     from fpl_bot.optimizer.squad_optimizer import build_squad_result
 
     if not scores:
         st.info("No scores available to build a squad from right now.")
         return
 
+    render_user_team_advice(scores)
+
+    st.subheader("From scratch (wildcard / free hit)")
+    st.caption("The best 15 this model would pick with a fresh £100m -- not your team.")
     result = build_squad_result(scores)
 
     c1, c2, c3 = st.columns(3)
@@ -229,24 +287,10 @@ def render_squad_section(scores, key_prefix: str = "") -> None:
     c2.metric("Captain", result.captain.web_name if result.captain else "-")
     c3.metric("Vice-captain", result.vice_captain.web_name if result.vice_captain else "-")
 
-    def to_rows(players):
-        return [
-            {
-                "Name": p.web_name + (
-                    " (C)" if result.captain and p.player_id == result.captain.player_id else
-                    " (VC)" if result.vice_captain and p.player_id == result.vice_captain.player_id else ""
-                ),
-                "Pos": POSITION_NAMES[p.element_type],
-                "Price": f"£{p.now_cost / 10:.1f}m",
-                "Score": p.score,
-            }
-            for p in players
-        ]
-
     cxi, cbench = st.columns([2, 1])
     with cxi:
         st.markdown("**Starting XI**")
-        st.dataframe(pd.DataFrame(to_rows(result.starting_xi)), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(_squad_rows(result.starting_xi, result.captain, result.vice_captain)), use_container_width=True, hide_index=True)
     with cbench:
         st.markdown("**Bench**")
-        st.dataframe(pd.DataFrame(to_rows(result.bench)), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(_squad_rows(result.bench, result.captain, result.vice_captain)), use_container_width=True, hide_index=True)

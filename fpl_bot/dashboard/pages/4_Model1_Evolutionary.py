@@ -124,7 +124,7 @@ st.info(
 )
 
 st.divider()
-st.subheader(f"Final squad (using generation {gen_idx}'s genome, applied to the current live gameweek)")
+st.header(f"Recommendations (using generation {gen_idx}'s genome, applied to the current live gameweek)")
 try:
     render_squad_section(predict_current_squad_scores(genome=inspected_genome), key_prefix="m1")
 except StaleGenomeError as e:
