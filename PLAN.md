@@ -246,3 +246,12 @@ Adding the fixture features to Model 1 appeared to make it dramatically worse (i
 ## What's left
 
 Only **Phase 7** from the original roadmap: wiring in your 5 real FPL account credentials (replacing the local `team_state` table with the real entry API as source of truth), and setting up Twilio/WhatsApp Business for the second notification channel. Everything else in the original plan, plus the dashboard, scheduling, and the screenshot-based team updates, is built and tested to the extent this environment allows.
+
+**Backend data refresh (moved off the local machine)**: the scheduled refresh and website rebuild now run on GitHub Actions (`.github/workflows/refresh-data.yml` → `fpl_bot/scripts/backend_refresh.py`), not on the Windows PC.
+
+- Every run rebuilds the SQLite database from scratch. Trained Models 1 and 2 are cached between runs and retrained automatically when their code, data or dependencies change.
+- The bot's decisions (team squads, approval queue, digest runs, your saved squad) moved into a committed `fpl_bot/state/state.json`, so a fresh runner carries on where the last one stopped. The dashboard's "Sync with backend" button does a two-way merge of that file with the local DB, so it replaces the old "publish website" button. The site is never pushed from the PC any more.
+- Model 4 picks its LLM automatically: Anthropic if `ANTHROPIC_API_KEY` is set, otherwise local Ollama if it's running, otherwise it's skipped.
+- Fixes found while making a blank-checkout build work: Model 1's feature normalization broke on pandas 3 (`groupby().apply()` no longer passes the grouping columns, which dropped `season`). It's rewritten as an equivalent vectorized transform. PuLP 4 removed `LpVariable(cat=...)`, so dependency majors are now pinned. The snapshot exporter also no longer computes every model twice.
+- The weekly digest in CI is opt-in (`FPL_RUN_DIGEST` repo variable), so it doesn't start drafting teams before your local state has been synced up.
+

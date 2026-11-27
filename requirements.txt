@@ -1,8 +1,11 @@
-requests>=2.31
-pulp>=2.8
-pandas>=2.0
-numpy>=1.24
-scikit-learn>=1.3
-streamlit>=1.30
-plotly>=5.20
+# Upper bounds on major versions: the backend installs fresh on every run, so
+# an unpinned major release can break it overnight (PuLP 4 rewrote its API --
+# LpVariable(..., cat=...) no longer exists).
+requests>=2.31,<3
+pulp>=2.8,<3
+pandas>=2.0,<4
+numpy>=1.24,<3
+scikit-learn>=1.3,<2
+streamlit>=1.30,<2
+plotly>=5.20,<8
 Pillow>=10.0

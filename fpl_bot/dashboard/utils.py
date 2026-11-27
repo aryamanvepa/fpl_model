@@ -165,8 +165,9 @@ def get_all_model_scores_cached(qualitative_backend: str = "ollama") -> dict:
 
 def render_refresh_controls() -> None:
     """Sidebar buttons on every page: pull fresh FPL data and rescore every
-    model, optionally also rebuilding + pushing the public website snapshot."""
-    from fpl_bot.scripts.refresh import publish_snapshot, refresh_data
+    model locally, and sync decisions (approvals, your saved squad) with the
+    GitHub backend that rebuilds the public website."""
+    from fpl_bot.scripts.refresh import refresh_data, sync_with_backend
 
     with st.sidebar:
         st.markdown("**Data**")
@@ -175,16 +176,19 @@ def render_refresh_controls() -> None:
             st.caption(f"Next: GW{fresh['next_gw'][0]}, deadline {fresh['next_gw'][2]}")
 
         refresh = st.button("🔄 Refresh data & rerun models", use_container_width=True)
-        publish = st.button("🌐 Refresh + publish website", use_container_width=True,
-                            help="Also rebuilds the static snapshot and pushes it to GitHub Pages (~1-2 min).")
-        if refresh or publish:
+        sync = st.button("🌐 Sync with backend", use_container_width=True,
+                         help="Pulls anything the backend queued, pushes your approvals and saved squad, "
+                              "and triggers a website rebuild (~5 min).")
+        if refresh or sync:
             try:
-                with st.spinner("Pulling the latest FPL data..."):
-                    msg = refresh_data()
+                msg = ""
+                if refresh:
+                    with st.spinner("Pulling the latest FPL data..."):
+                        msg = refresh_data()
+                if sync:
+                    with st.spinner("Syncing with the backend..."):
+                        msg = (msg + " " + sync_with_backend()).strip()
                 st.cache_data.clear()  # every model rescores from the new tables
-                if publish:
-                    with st.spinner("Rebuilding and pushing the website snapshot..."):
-                        msg += " " + publish_snapshot()
                 st.session_state["refresh_message"] = msg
             except Exception as exc:
                 st.session_state["refresh_message"] = f"Refresh failed: {exc}"

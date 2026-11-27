@@ -65,18 +65,58 @@ pip install -r requirements.txt
 streamlit run fpl_bot/dashboard/Home.py
 ```
 
-## Automation
+## Backend: automatic data refresh
 
-`fpl_bot/scripts/scheduled_run.py`, registered as a Windows Scheduled Task, checks
-daily whether the next gameweek deadline is within 60 hours (rather than a blind
-fixed weekly day, which would drift whenever a deadline shifts) and, once per
-gameweek, refreshes data, runs all 4 models + ensemble, diffs against each team's
-held squad, auto-applies captain/bench changes, and queues transfers for approval.
+The public site is rebuilt in the cloud by a GitHub Actions workflow
+(`.github/workflows/refresh-data.yml`), so it stays current without any local
+machine being switched on. Each run starts from a blank checkout and:
+
+1. loads the bot's decisions from `fpl_bot/state/state.json`
+2. pulls live players, prices, fixtures and results from the FPL API
+3. downloads the historical training data
+4. reuses the cached trained Models 1 and 2, retraining only when their code,
+   data or dependencies change (or on request)
+5. optionally runs the weekly digest
+6. rebuilds `snapshot/`, then commits it and any state changes, which redeploys GitHub Pages
+
+The same thing runs locally with `python -m fpl_bot.scripts.backend_refresh`.
+
+**When it runs:** daily at 05:17 UTC (after the overnight price changes), whenever
+`state.json` is pushed, and on demand from **Actions → Refresh data → Run workflow**
+(with optional *retrain* and *digest* switches).
+
+**What's kept where:** everything re-downloadable (players, fixtures, history)
+is rebuilt every run and never committed. What isn't re-downloadable is the
+bot's memory: what each team holds, the approval queue, which gameweeks the
+digest has run for, and your own saved squad. That lives in `state.json`,
+committed to the repo. The local dashboard's **Sync with backend** button merges
+your approvals and saved squad with whatever the backend queued, pushes the
+result, and triggers a site rebuild. The merge matches rows by content, not by
+database id, so edits made in both places don't clobber each other.
+
+**Optional settings** (repo **Settings → Secrets and variables → Actions**):
+
+| Name | Kind | Effect |
+|---|---|---|
+| `FPL_RUN_DIGEST` = `true` | variable | also run the deadline-aware weekly digest (queues transfers for approval) |
+| `ANTHROPIC_API_KEY` | secret | enables Model 4's live LLM review (otherwise it falls back to Model 3's scores) |
+| `ANTHROPIC_MODEL` | variable | which Claude model Model 4 uses |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `DIGEST_TO_EMAIL` | secrets | email the digest when it runs |
+
+The digest checks whether the next gameweek deadline is within 84 hours and
+runs once per gameweek. It refreshes data, runs all 4 models + ensemble, diffs
+against each team's held squad, auto-applies captain/bench changes, and queues
+transfers for approval. The same logic still runs locally:
 
 ```bash
 python -m fpl_bot.scripts.daily_digest        # run once manually
 python -m fpl_bot.scripts.approve_pending      # review/act on the queue
+python -m fpl_bot.state_store merge            # sync the local DB with state.json by hand
 ```
+
+If you turn on `FPL_RUN_DIGEST`, disable the old Windows Scheduled Task
+(`FPLBotWeeklyDigest` / `run_scheduler.bat`) so the digest doesn't run in two
+places and queue every transfer twice.
 
 ## Known limitations
 
