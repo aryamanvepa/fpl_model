@@ -1,0 +1,119 @@
+# The backend: refreshes the FPL data, reruns every model, rebuilds the
+# website snapshot and commits it -- no local machine needed.
+#
+# Runs:
+#   - every day at 05:17 UTC (FPL prices change ~01:30 UTC, so this picks them up)
+#   - whenever fpl_bot/state/state.json is pushed (the dashboard's
+#     "Sync with backend" button), so your approvals show up on the site
+#   - on demand: Actions tab -> "Refresh data" -> Run workflow
+#
+# Optional settings (repo Settings -> Secrets and variables -> Actions):
+#   variable FPL_RUN_DIGEST=true    also run the deadline-aware weekly digest
+#                                   (queues transfers for approval) -- off by default
+#   secret   ANTHROPIC_API_KEY      enables Model 4's live LLM review
+#   variable ANTHROPIC_MODEL        override Model 4's Claude model id
+#   secrets  SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, DIGEST_TO_EMAIL
+#                                   email the digest when it runs
+
+name: Refresh data
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  push:
+    branches: [main]
+    paths: ["fpl_bot/state/state.json"]
+  workflow_dispatch:
+    inputs:
+      retrain:
+        description: "Retrain Models 1 and 2 from scratch (~7 min extra)"
+        type: boolean
+        default: false
+      digest:
+        description: "Run the weekly digest (only acts within the pre-deadline window)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-data-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUNBUFFERED: "1"
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      DIGEST_TO_EMAIL: ${{ secrets.DIGEST_TO_EMAIL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Set Model 4's Claude model
+        if: vars.ANTHROPIC_MODEL != ''
+        run: echo "ANTHROPIC_MODEL=${{ vars.ANTHROPIC_MODEL }}" >> "$GITHUB_ENV"
+
+      # Trained Models 1 and 2 (~6 min to evolve Model 1). Rebuilt whenever
+      # the training code, the historical seasons or the dependencies change.
+      - name: Restore trained models
+        uses: actions/cache@v4
+        with:
+          path: |
+            fpl_bot/data/model1_genome.pkl
+            fpl_bot/data/model2_predictor.pkl
+          key: models-v1-${{ hashFiles('requirements.txt', 'fpl_bot/models/**/*.py', 'fpl_bot/scripts/train_model1.py', 'fpl_bot/ingest/ingest_historical.py', 'fpl_bot/optimizer/*.py') }}
+
+      - name: Refresh data, rerun models, rebuild snapshot
+        run: |
+          args=""
+          if [ "${{ inputs.retrain }}" = "true" ]; then args="$args --retrain"; fi
+          if [ "${{ inputs.digest }}" = "true" ] || [ "${{ vars.FPL_RUN_DIGEST }}" = "true" ]; then args="$args --digest"; fi
+          python -m fpl_bot.scripts.backend_refresh $args
+
+      - name: Commit snapshot and state
+        run: |
+          git config user.name "fpl-backend[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          state=fpl_bot/state/state.json
+          for attempt in 1 2 3 4; do
+            git add snapshot "$state"
+            if git diff --cached --quiet; then echo "Nothing changed."; exit 0; fi
+            git commit -q -m "Refresh dashboard snapshot ($(date -u '+%Y-%m-%d %H:%M') UTC)"
+            git push && exit 0
+            # Someone pushed meanwhile -- typically a dashboard sync of state.json.
+            # Rebuild our commit on top of theirs: keep our freshly built
+            # snapshot, and *merge* the two state files so no approval is lost.
+            echo "Push rejected (attempt $attempt) -- merging with the latest ${GITHUB_REF_NAME}"
+            tmp="$(mktemp -d)"
+            cp -r snapshot "$tmp/snapshot"
+            cp "$state" "$tmp/state.json"
+            git fetch -q origin "${GITHUB_REF_NAME}"
+            git reset -q --hard FETCH_HEAD
+            rm -rf snapshot && cp -r "$tmp/snapshot" snapshot
+            python -m fpl_bot.state_store merge-file "$tmp/state.json"
+            sleep $((attempt * 5))
+          done
+          exit 1
+
+      - name: Upload scheduler log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheduler-log
+          path: fpl_bot/data/scheduler.log
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,8 +1,11 @@
 """The two actions behind the dashboard's sidebar refresh buttons, also
 runnable from the command line.
 
-    python -m fpl_bot.scripts.refresh            # pull the latest FPL data
-    python -m fpl_bot.scripts.refresh --publish  # ...then rebuild + push the website snapshot
+    python -m fpl_bot.scripts.refresh         # pull the latest FPL data into the local DB
+    python -m fpl_bot.scripts.refresh --sync  # ...then sync decisions with the GitHub backend
+
+The public website itself is rebuilt by the backend (GitHub Actions, see
+fpl_bot/scripts/backend_refresh.py), not from this machine.
 
 Refreshing data is all the models need: none of them cache scores on disk,
 so every model rescores from the fresh tables on its next run. Models 1 and
@@ -38,29 +41,50 @@ def _run(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(args, cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8")
 
 
-def publish_snapshot() -> str:
-    """Regenerate ./snapshot from the current data and push it, which
-    redeploys the GitHub Pages site. Only the snapshot folder is committed,
-    so unrelated work-in-progress in the repo is never swept into the push."""
-    export = _run([sys.executable, "-m", "fpl_bot.scripts.export_static_site"])
-    if export.returncode != 0:
-        raise RuntimeError(f"Snapshot export failed:\n{export.stderr[-2000:]}")
+def _git(*args: str) -> str:
+    res = _run(["git", *args])
+    if res.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed:\n{(res.stderr or res.stdout)[-2000:]}")
+    return res.stdout
 
-    _run(["git", "add", "snapshot"])
-    if _run(["git", "diff", "--cached", "--quiet", "--", "snapshot"]).returncode == 0:
-        return "Snapshot rebuilt -- nothing changed since the last publish, so nothing was pushed."
+
+def sync_with_backend() -> str:
+    """Two-way sync of the bot's decisions with the GitHub backend.
+
+    Pulls the latest state.json (which carries anything the backend queued),
+    merges it with this machine's database (your approvals, your saved squad),
+    and pushes the merged file back. Pushing state.json triggers the
+    refresh-data workflow, which rebuilds and redeploys the website -- so the
+    site is never rebuilt from this machine, and its commits never collide
+    with the backend's.
+
+    Only fpl_bot/state/state.json is committed; other work in progress in
+    the repo is never swept into the push."""
+    from fpl_bot import state_store
+
+    rel = state_store.STATE_PATH.relative_to(REPO_ROOT).as_posix()
+    if _run(["git", "diff", "--quiet", "--", rel]).returncode != 0:
+        _git("checkout", "--", rel)  # only ever written by this function; the DB holds the real local state
+    _git("pull", "--rebase", "--autostash")
+
+    changed = state_store.sync_state()  # local DB + freshly pulled file -> both
+    summary = state_store.summary(state_store.read_file_state())
+    if not changed:
+        return f"Already in sync with the backend ({summary})."
 
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    commit = _run(["git", "commit", "-m", f"Refresh dashboard snapshot ({stamp})", "--", "snapshot"])
-    if commit.returncode != 0:
-        raise RuntimeError(f"git commit failed:\n{commit.stderr or commit.stdout}")
-    push = _run(["git", "push"])
-    if push.returncode != 0:
-        raise RuntimeError(f"git push failed:\n{push.stderr}")
-    return "Snapshot rebuilt and pushed -- the website updates in about a minute."
+    _git("add", "--", rel)
+    _git("commit", "-m", f"Sync bot state from dashboard ({stamp})", "--", rel)
+    try:
+        _git("push")
+    except RuntimeError:
+        # the backend committed in the meantime: replay our one commit on top and retry once
+        _git("pull", "--rebase", "--autostash")
+        _git("push")
+    return f"Synced and pushed ({summary}). The backend is rebuilding the website -- live in a few minutes."
 
 
 if __name__ == "__main__":
     print(refresh_data())
-    if "--publish" in sys.argv:
-        print(publish_snapshot())
+    if "--sync" in sys.argv or "--publish" in sys.argv:
+        print(sync_with_backend())

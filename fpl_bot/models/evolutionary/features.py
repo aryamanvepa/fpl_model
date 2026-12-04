@@ -27,16 +27,20 @@ NUMERIC_FEATURES = [
 ]
 
 
-def _normalize_group(group):
-    for col in NUMERIC_FEATURES:
-        lo, hi = group[col].min(), group[col].max()
-        group[f"n_{col}"] = 0.5 if hi == lo else (group[col] - lo) / (hi - lo)
-    return group
+GROUP_KEYS = ["season", "round", "position"]
 
 
 def build_normalized_features(seasons: list[str]):
     raw = load_historical_df()
     raw = raw[raw["season"].isin(seasons)]
     feats = build_features(raw)
-    feats = feats.groupby(["season", "round", "position"], group_keys=False).apply(_normalize_group)
+    # Per-(season, round, position) min-max scaling. Done with transform
+    # rather than groupby().apply(): pandas 3 no longer passes the grouping
+    # columns into apply, which silently dropped `season`/`round`/`position`.
+    grp = feats.groupby(GROUP_KEYS)
+    for col in NUMERIC_FEATURES:
+        lo = grp[col].transform("min")
+        hi = grp[col].transform("max")
+        span = hi - lo
+        feats[f"n_{col}"] = ((feats[col] - lo) / span).where(span != 0, 0.5)
     return feats

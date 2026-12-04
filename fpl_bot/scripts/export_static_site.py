@@ -1,8 +1,9 @@
 """Renders the dashboard as a static site (charts stay interactive -- zoom,
 hover, pan -- via embedded Plotly.js, but nothing recomputes on new data
 until this script is run again). GitHub Pages has no Python backend, so this
-is how the same views get published: run this locally whenever you want the
-public snapshot to reflect the latest models/data, then push.
+is how the same views get published. The backend workflow
+(.github/workflows/refresh-data.yml -> fpl_bot/scripts/backend_refresh.py)
+runs this on a schedule; you can also run it by hand.
 
 Reuses the exact chart-building functions the live Streamlit dashboard uses
 (fpl_bot/dashboard/utils.py's go_* helpers, and each model's own compute
@@ -38,7 +39,6 @@ from fpl_bot.dashboard.utils import (
     load_table,
 )
 from fpl_bot.ensemble.combine import MODEL_WEIGHTS, compute_ensemble_scores, model_agreement, percentile_ranks
-from fpl_bot.ensemble.models_registry import compute_all_model_scores
 from fpl_bot.ensemble.team_state import get_team_state, list_pending_approvals
 from fpl_bot.ensemble.transfer_suggestions import advise_user_squad, load_user_squad
 from fpl_bot.models.basic_stats import POSITION_WEIGHTS, compute_scores
@@ -52,7 +52,7 @@ from fpl_bot.models.statistical_predictor import (
 )
 from fpl_bot.optimizer.squad_optimizer import SquadResult, build_squad_result
 from fpl_bot.qualitative import sources
-from fpl_bot.qualitative.llm_backends import call_ollama
+from fpl_bot.qualitative.llm_backends import resolve_backend
 from fpl_bot.qualitative.synthesizer import build_shortlist
 from fpl_bot.scripts.train_model1 import MODEL_PATH as M1_MODEL_PATH
 
@@ -135,7 +135,7 @@ def page_shell(active_file: str, title: str, subtitle: str, body: str, banner: s
 <h1>{title}</h1>
 <p class="subtitle">{subtitle}</p>
 {body}
-<div class="gen-note">Static snapshot generated {generated} -- charts are interactive (zoom/hover) but won't recompute until this is regenerated locally and republished. <a href="https://github.com/aryamanvepa/fpl_model">Source</a></p>
+<div class="gen-note">Snapshot generated {generated} by the data-refresh backend -- charts are interactive (zoom/hover); numbers update on the next refresh. <a href="https://github.com/aryamanvepa/fpl_model">Source</a></p>
 </div>
 </body>
 </html>"""
@@ -206,13 +206,13 @@ def build_home(all_scores: dict) -> str:
     for key in ["model1", "model2", "model3", "model4", "ensemble"]:
         state = get_team_state(key)
         if state is None:
-            body += f"<tr><td>{MODEL_LABELS[key]}</td><td colspan='2'>Not drafted yet locally</td></tr>"
+            body += f"<tr><td>{MODEL_LABELS[key]}</td><td colspan='2'>Not drafted yet</td></tr>"
         else:
             body += f"<tr><td>{MODEL_LABELS[key]}</td><td>{len(state.squad_ids)} players</td><td>id {state.captain_id}</td></tr>"
     body += "</table>"
 
     pending = list_pending_approvals()
-    body += f'<div class="note">{len(pending)} item(s) awaiting approval locally.</div>' if pending else '<div class="note">No items currently awaiting approval.</div>'
+    body += f'<div class="note">{len(pending)} item(s) awaiting approval.</div>' if pending else '<div class="note">No items currently awaiting approval.</div>'
 
     body += (
         "<h2>What each page shows</h2><ul>"
@@ -393,7 +393,7 @@ def build_model1() -> tuple[str, list]:
 
 # ---------------------------------------------------------------- Model 4
 
-def build_model4(base_scores: list) -> tuple[str, list]:
+def build_model4(base_scores: list, backend: str | None = None) -> tuple[str, list]:
     shortlist = build_shortlist(base_scores)
     shortlist_rows = "".join(
         f"<tr><td>{p.web_name}</td><td>{POSITION_NAMES[p.element_type]}</td><td>{p.score:.3f}</td></tr>"
@@ -408,16 +408,10 @@ def build_model4(base_scores: list) -> tuple[str, list]:
 
     scores = base_scores
     review_html = ""
-    try:
-        call_ollama("ping", timeout=3)
-        ollama_up = True
-    except Exception:
-        ollama_up = False
-
-    if ollama_up:
+    if backend:
         try:
             from fpl_bot.qualitative.synthesizer import run_qualitative_review
-            review = run_qualitative_review("ollama", base_scores=base_scores)
+            review = run_qualitative_review(backend, base_scores=base_scores)
             scores = review["scores"]
             notes_rows = "".join(f"<tr><td>{n.web_name}</td><td>{n.adjustment:+.0%}</td><td>{n.rationale}</td></tr>" for n in review["notes"])
             review_html = (
@@ -425,10 +419,11 @@ def build_model4(base_scores: list) -> tuple[str, list]:
                 + (f"<table><tr><th>Name</th><th>Adjustment</th><th>Rationale</th></tr>{notes_rows}</table>" if review["notes"] else '<div class="note">No adjustments this run.</div>')
             )
         except Exception as e:
-            review_html = f'<div class="note">Ollama is running but the review failed: {e}</div>'
+            review_html = f'<div class="note">The {backend} review failed this run, so scores fall back to Model 3\'s: {e}</div>'
     else:
-        review_html = ('<div class="note">No live review this snapshot -- Ollama wasn\'t running locally when this was generated. '
-                        "Scores below fall back to Model 3's. Run <code>ollama serve</code> and regenerate to include a live review.</div>")
+        review_html = ('<div class="note">No live review this snapshot -- no LLM backend was available when it was generated. '
+                        "Scores below fall back to Model 3's. Add an <code>ANTHROPIC_API_KEY</code> secret to the repo "
+                        "(or run Ollama locally) to include a live review.</div>")
 
     body = (
         f'<div class="note">Shortlist: top scorers per position from Model 3, plus anyone with an official injury/status note -- {len(shortlist)} players.</div>'
@@ -552,17 +547,19 @@ def build_approvals() -> str:
         rows = "".join(f"<tr><td>{MODEL_LABELS.get(p['team_key'], p['team_key'])}</td><td>GW{p['gw']}</td><td>{p['kind']}</td><td>{p['created_at']}</td></tr>" for p in pending)
         body = f"<table><tr><th>Team</th><th>GW</th><th>Kind</th><th>Created</th></tr>{rows}</table>"
     else:
-        body = '<div class="note">Nothing pending in the local approval queue right now.</div>'
-    body += '<p>The approval queue and mixed-autonomy execution logic run locally -- this page reflects local state as of the last snapshot, not a live feed.</p>'
+        body = '<div class="note">Nothing pending in the approval queue right now.</div>'
+    body += ('<p>The queue lives in <code>fpl_bot/state/state.json</code>. Approve or reject items in the local dashboard, '
+             'then use its "Sync with backend" button -- this page reflects the queue as of the last refresh.</p>')
     return page_shell("approvals.html", "Approval Queue", "Mixed-autonomy rule: captain/bench changes auto-apply, squad changes wait here.", body)
 
 
-def run() -> None:
+def run(qualitative_backend: str | None = None) -> None:
+    """`qualitative_backend`: "anthropic" / "ollama" / "none", or None to
+    pick automatically (FPL_LLM_BACKEND, else whatever is available)."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    print("Computing all models...")
-    model_result = compute_all_model_scores(qualitative_backend="ollama")
-    scores = {k: v for k, v in model_result["scores"].items() if k != "model4"}  # model4 rebuilt below with headlines context
+    backend = resolve_backend(qualitative_backend)
+    print(f"Model 4 LLM backend: {backend or 'none available -- falls back to Model 3 scores'}")
+    scores = {}
 
     print("Building Model 3...")
     model3_html, model3_scores = build_model3()
@@ -577,7 +574,7 @@ def run() -> None:
     scores["model1"] = model1_scores
 
     print("Building Model 4...")
-    model4_html, model4_scores = build_model4(model3_scores)
+    model4_html, model4_scores = build_model4(model3_scores, backend)
     scores["model4"] = model4_scores
 
     print("Building Ensemble...")

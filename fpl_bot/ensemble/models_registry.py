@@ -44,6 +44,8 @@ def compute_all_model_scores(qualitative_backend: str = "ollama") -> dict:
 
     model4_notes, model4_overall = [], ""
     try:
+        if qualitative_backend in (None, "none"):
+            raise RuntimeError("no LLM backend configured for this run (set ANTHROPIC_API_KEY or run Ollama)")
         review = run_qualitative_review(qualitative_backend, base_scores=scores.get("model3"))
         scores["model4"] = review["scores"]
         model4_notes = review["notes"]

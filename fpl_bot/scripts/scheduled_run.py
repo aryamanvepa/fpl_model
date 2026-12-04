@@ -64,16 +64,20 @@ def _mark_ran(gw: int) -> None:
         conn.close()
 
 
-def run() -> None:
+def run(refresh: bool = True, qualitative_backend: str | None = None) -> str:
+    """Returns a one-line outcome (also logged). `refresh=False` when the
+    caller has already pulled fresh data (the backend pipeline does).
+    `qualitative_backend=None` picks one automatically (see resolve_backend)."""
     log = _setup_logging()
     log.info("=" * 60)
     log.info("Scheduled check starting.")
 
-    try:
-        ingest_bootstrap.run()
-    except Exception:
-        log.exception("Data refresh failed -- aborting this run.")
-        return
+    if refresh:
+        try:
+            ingest_bootstrap.run()
+        except Exception:
+            log.exception("Data refresh failed -- aborting this run.")
+            return "Data refresh failed -- digest not run."
 
     conn = db.get_connection()
     try:
@@ -87,31 +91,38 @@ def run() -> None:
 
     if row is None:
         log.info("No upcoming gameweek found -- nothing to do.")
-        return
+        return "No upcoming gameweek found -- digest not run."
 
     gw_id, deadline_str = row
     deadline = datetime.fromisoformat(deadline_str.replace("Z", "+00:00"))
     hours_until = (deadline - datetime.now(timezone.utc)).total_seconds() / 3600
 
     if hours_until < 0:
-        log.info(f"GW{gw_id} deadline already passed ({deadline_str}) -- waiting for the next gameweek to appear as 'next'.")
-        return
+        msg = f"GW{gw_id} deadline already passed ({deadline_str}) -- waiting for the next gameweek to appear as 'next'."
+        log.info(msg)
+        return msg
     if hours_until > DEADLINE_WINDOW_HOURS:
-        log.info(f"GW{gw_id} deadline is {hours_until:.0f}h away (window is {DEADLINE_WINDOW_HOURS}h) -- skipping for now.")
-        return
+        msg = f"GW{gw_id} deadline is {hours_until:.0f}h away (window is {DEADLINE_WINDOW_HOURS}h) -- digest skipped for now."
+        log.info(msg)
+        return msg
     if _already_ran(gw_id):
-        log.info(f"Already ran the full digest for GW{gw_id} -- skipping.")
-        return
+        msg = f"Already ran the full digest for GW{gw_id} -- skipped."
+        log.info(msg)
+        return msg
 
     log.info(f"GW{gw_id} deadline is {hours_until:.0f}h away -- running the full digest.")
+    from fpl_bot.qualitative.llm_backends import resolve_backend
     from fpl_bot.scripts.daily_digest import run as run_digest
 
+    backend = qualitative_backend or resolve_backend()
+    if backend is None:
+        log.info("No LLM backend available -- Model 4 will be skipped this run (the other models still run).")
     try:
-        digest_text = run_digest(refresh=False)  # already refreshed above
+        digest_text = run_digest(refresh=False, qualitative_backend=backend or "none")  # already refreshed above
         log.info("Digest completed:\n" + digest_text)
     except Exception:
         log.exception("Digest run failed.")
-        return
+        return f"GW{gw_id} digest failed -- see the log."
 
     _mark_ran(gw_id)
 
@@ -127,6 +138,7 @@ def run() -> None:
         log.info("SMTP not configured -- skipping email. Digest is available via the dashboard or approve_pending CLI.")
 
     log.info("Scheduled run complete.")
+    return f"Ran the full GW{gw_id} digest ({hours_until:.0f}h before the deadline)."
 
 
 if __name__ == "__main__":

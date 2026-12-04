@@ -1,0 +1,32 @@
+{
+  "digest_runs": [],
+  "pending_approvals": [],
+  "team_state": [
+    {
+      "captain_id": null,
+      "gw": 9,
+      "squad": [
+        572,
+        4,
+        388,
+        8,
+        68,
+        156,
+        286,
+        605,
+        411,
+        346,
+        106,
+        199,
+        201,
+        387,
+        260
+      ],
+      "starting": [],
+      "team_key": "user_team",
+      "updated_at": "2026-10-25T00:00:00+00:00",
+      "vice_captain_id": null
+    }
+  ],
+  "version": 1
+}
