@@ -34,8 +34,10 @@ class SquadResult:
 # arbitrary first pick then cascades through every subsequent week, producing
 # ~200-point swings in the final score on identical inputs and making any
 # model-vs-baseline comparison meaningless. Nudging each player's objective
-# coefficient by a minuscule, stable function of their id makes the optimum
-# unique and reproducible, while staying far below any real score difference.
+# coefficient by a minuscule, stable function of their id breaks exact ties
+# while staying far below any real score difference. It is below CBC's
+# tolerance, though, so it doesn't fully pin down the answer by itself: the
+# model must also be *built* in a deterministic order (see pick_squad).
 TIE_BREAK_EPSILON = 1e-9
 
 
@@ -53,7 +55,14 @@ def pick_squad(players: list[PlayerScore], budget: int = BUDGET) -> list[PlayerS
     for position, count in SQUAD_REQUIREMENTS.items():
         prob += pulp.lpSum(x[p.player_id] for p in players if p.element_type == position) == count
 
-    teams = {p.team_id for p in players}
+    # Sorted, never raw set order. In Model 1's simulator team_id is a club
+    # *name*, and a set of strings iterates in a different order in every
+    # process (Python randomizes string hashing per process). The tie-break
+    # nudge above is below CBC's working tolerance, so among near-equal
+    # squads the one CBC returns depends on constraint order -- iterating the
+    # set made Model 1's training land on a different genome each run (an
+    # 88-point swing on one validation season from the hash seed alone).
+    teams = sorted({p.team_id for p in players}, key=str)
     for team_id in teams:
         prob += pulp.lpSum(x[p.player_id] for p in players if p.team_id == team_id) <= MAX_PER_CLUB
 
